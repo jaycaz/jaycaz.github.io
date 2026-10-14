@@ -1,0 +1,69 @@
+---
+import { getCollection } from 'astro:content';
+import Base from '../layouts/Base.astro';
+import ProjectCard from '../components/ProjectCard.astro';
+
+const projects = (await getCollection('projects')).sort((a, b) => a.data.order - b.data.order);
+---
+<Base>
+  <section class="hero wrap">
+    <h1>I envision and build the humanity that’s hiding in emerging technology.</h1>
+    <div class="split intro">
+      <div class="right">
+        <p>I’ve spent 9 years designing cutting-edge tech, including 7 on Apple Vision Pro, building first-party apps and system features for visionOS.</p>
+        <p>I’m at my best in the most ambiguous problems requiring natural inputs like hands, gaze, and voice. I ideate widely, structure the design space with taxonomies rooted in HCI research, and uncover the ideal feeling for users. Then I build prototypes with engineers that capture that feeling while staying grounded in real constraints.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="work" class="work wrap" aria-label="Selected work">
+    <div class="grid">
+      {projects.map((p) => <ProjectCard slug={p.id} data={p.data} />)}
+    </div>
+  </section>
+
+  <section id="patents" class="info wrap split">
+    <h2 class="label">Patents</h2>
+    <div class="right">
+      <p class="lead">16+ patents spanning natural user interfaces, spatial layouts, and multimodal interactions.</p>
+      <a class="text-link" href="https://patents.google.com/?inventor=Jordan+Cazamias&oq=inventor:(Jordan+Cazamias)" target="_blank" rel="noopener">View all patents</a>
+    </div>
+  </section>
+
+  <section id="about" class="info wrap split">
+    <h2 class="label">About</h2>
+    <div class="right prose">
+      <p>I learned to problem solve as an engineer, then moved my way into designing for spatial computing at Magic Leap before joining Apple.</p>
+      <p>Along the way I realized, what makes a product successful to me is not how well it performs, but how it makes people feel. So I start by forming my opinion on what someone should feel, then work my way backwards to the design that gets there. That means going deep first and then building it, because an idea isn’t finished to me until I can experience it.</p>
+      <p>I’m an optimist about technology. I believe it can elevate our experience of life and each other, as long as it earns its place. Design is how I try to improve people’s lives, and it brings great purpose to my own life too. I bring that same care to the people I work with, with the belief that the best ideas can come from anyone. I use my expertise to shape a diverse range ideas into a clear and principled direction.</p>
+    </div>
+  </section>
+</Base>
+
+<style>
+  .hero { padding-top: 192px; }
+  h1 { font-weight: 500; font-size: clamp(30px, 4.45vw, 64px); line-height: 1.22; letter-spacing: -0.75px; max-width: 1080px; }
+  .intro { margin-top: 82px; }
+  .intro p { font-size: 22px; line-height: 29.92px; color: var(--muted); }
+  .intro p + p { margin-top: 30px; }
+  .work { padding-top: 180px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 40px var(--gutter); align-items: stretch; }
+  .info { padding-top: 140px; }
+  .info .label { padding-top: 4px; }
+  .lead { font-size: 22px; line-height: 29.92px; }
+  .text-link { display: inline-block; margin-top: 24px; font-size: 20px; color: var(--ink-2); text-underline-offset: 4px; }
+  .text-link:hover { color: var(--ink); }
+  .prose p { font-size: 20px; line-height: 29.9px; }
+  .prose p + p { margin-top: 30px; }
+  @media (max-width: 809px) {
+    .hero { padding-top: 64px; }
+    h1 { letter-spacing: -0.3px; }
+    .intro { margin-top: 32px; }
+    .intro p { font-size: 15px; line-height: 1.45; }
+    .intro p + p { margin-top: 18px; }
+    .work { padding-top: 96px; }
+    .grid { grid-template-columns: 1fr; gap: 32px; }
+    .info { padding-top: 80px; }
+    .lead, .prose p { font-size: 17px; line-height: 1.6; }
+  }
+</style>

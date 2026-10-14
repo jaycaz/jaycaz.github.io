@@ -1,0 +1,17 @@
+---
+interface Props {
+  media: { type: 'video' | 'image'; src: string; poster?: string; alt: string };
+  eager?: boolean;
+}
+const { media, eager = false } = Astro.props;
+---
+{media.type === 'video' ? (
+  <video class="media" src={media.src} poster={media.poster} controls muted loop playsinline preload="metadata" aria-label={media.alt}></video>
+) : (
+  <img class="media" src={media.src} alt={media.alt} loading={eager ? 'eager' : 'lazy'} decoding="async" />
+)}
+
+<style>
+  .media { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; background: #e9e9e9; }
+  video.media { background: #111; }
+</style>

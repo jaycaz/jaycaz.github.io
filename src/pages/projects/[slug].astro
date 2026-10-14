@@ -1,0 +1,101 @@
+---
+import { getCollection, render } from 'astro:content';
+import Base from '../../layouts/Base.astro';
+import Media from '../../components/Media.astro';
+
+export async function getStaticPaths() {
+  const projects = (await getCollection('projects')).sort((a, b) => a.data.order - b.data.order);
+  return projects.map((entry, i) => ({
+    params: { slug: entry.id },
+    props: { entry, next: projects[(i + 1) % projects.length] },
+  }));
+}
+
+const { entry, next } = Astro.props;
+const { Content } = await render(entry);
+const d = entry.data;
+---
+<Base title={`${d.title} — Jordan Cazamias`} description={d.summary} noindex={d.protected}>
+  <article>
+    <div class="wrap">
+      <a class="back" href="/#work">← All work</a>
+      <header class="head">
+        <span class="eyebrow">{d.status}</span>
+        <h1>{d.title}</h1>
+      </header>
+      <div class="split lede">
+        <p class="right">{d.summary}</p>
+      </div>
+    </div>
+
+    <div class="wrap hero-media"><Media media={d.media} eager /></div>
+
+    <dl class="wrap facts">
+      <div><dt>Role</dt><dd>{d.role}</dd></div>
+      <div><dt>Timeline</dt><dd>{d.timeline}</dd></div>
+      <div><dt>Team</dt><dd>{d.team}</dd></div>
+      <div><dt>Platform</dt><dd>{d.platform}</dd></div>
+    </dl>
+
+    <div class="wrap case"><Content /></div>
+
+    <nav class="wrap" aria-label="Next project">
+      <div class="next">
+        <span class="eyebrow">Next project</span>
+        <a href={`/projects/${next.id}/`}>{next.data.title} <span aria-hidden="true">→</span></a>
+      </div>
+    </nav>
+  </article>
+</Base>
+
+<style>
+  .back { display: inline-block; margin-top: 72px; font-size: 19px; color: var(--ink-2); text-decoration: none; }
+  .back:hover { color: var(--ink); }
+  .head { margin-top: 72px; }
+  h1 { margin-top: 16px; font-weight: 500; font-size: clamp(36px, 4.45vw, 64px); line-height: 1.22; letter-spacing: -0.75px; }
+  .lede { margin-top: 40px; }
+  .lede p { font-size: 22px; line-height: 29.92px; color: var(--muted); }
+  .hero-media { margin-top: 72px; }
+  .hero-media :global(.media) { border-radius: var(--radius); box-shadow: var(--shadow); }
+  .facts { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--gutter); margin: 48px auto 0; }
+  .facts > div { border-top: 1px solid var(--line); padding-top: 16px; }
+  dt { font-weight: 500; font-size: 15px; letter-spacing: .25px; text-transform: uppercase; color: var(--muted); }
+  dd { margin: 8px 0 0; font-size: 18px; line-height: 1.45; }
+
+  /* Markdown body: each h2 sits in the left column, its content flows down the right column */
+  .case { display: grid; grid-template-columns: 1fr 1fr; column-gap: var(--gutter); padding-top: 64px; }
+  .case :global(> *) { grid-column: 2; }
+  .case :global(> *) { margin: 24px 0 0; }
+  .case :global(> h2) { grid-column: 1; padding-top: 4px; font-weight: 500; font-size: 19px; letter-spacing: .19px; text-transform: uppercase; }
+  .case :global(> h2), .case :global(> h2 + *) { margin-top: 80px; }
+  .case :global(p), .case :global(li) { font-size: 20px; line-height: 29.9px; }
+  .case :global(ul), .case :global(ol) { padding-left: 1.2em; }
+  .case :global(li + li) { margin-top: 8px; }
+  .case :global(blockquote) { font-size: 26px; line-height: 1.35; font-weight: 500; }
+  .case :global(blockquote p) { font-size: inherit; line-height: inherit; }
+  .case :global(> figure), .case :global(> .placeholder) { grid-column: 1 / -1; margin: 64px 0 0; }
+  .case :global(figure img) { width: 100%; border-radius: var(--radius); box-shadow: var(--shadow); }
+  .case :global(figcaption) { margin-top: 12px; font-size: 15px; color: var(--muted); }
+  .case :global(.placeholder) { display: grid; place-items: center; aspect-ratio: 21 / 9; border: 1px dashed #c9c9c9; border-radius: var(--radius); color: var(--muted); font-size: 15px; letter-spacing: .25px; text-transform: uppercase; }
+  .case :global(.draft) { grid-column: 1 / -1; margin-top: 0; padding: 12px 16px; border-radius: 6px; background: #ebebeb; font-size: 15px; line-height: 1.4; color: var(--muted); }
+
+  .next { display: flex; flex-direction: column; gap: 12px; margin-top: 160px; padding-top: 40px; border-top: 1px solid var(--line); }
+  .next a { font-weight: 500; font-size: clamp(28px, 3.4vw, 48px); letter-spacing: -0.5px; text-decoration: none; color: var(--ink); }
+  .next a:hover span { margin-left: 8px; }
+  .next a span { display: inline-block; transition: margin .2s ease; }
+
+  @media (max-width: 809px) {
+    .back { margin-top: 40px; font-size: 16px; }
+    .head { margin-top: 40px; }
+    .lede { margin-top: 20px; }
+    .lede p { font-size: 17px; line-height: 1.5; }
+    .hero-media { margin-top: 40px; }
+    .facts { grid-template-columns: 1fr 1fr; row-gap: 24px; }
+    .case { grid-template-columns: 1fr; padding-top: 32px; }
+    .case :global(> *), .case :global(> h2) { grid-column: 1; }
+    .case :global(> h2) { margin-top: 56px; }
+    .case :global(> h2 + *) { margin-top: 12px; }
+    .case :global(p), .case :global(li) { font-size: 17px; line-height: 1.6; }
+    .next { margin-top: 96px; }
+  }
+</style>
