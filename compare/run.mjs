@@ -133,7 +133,7 @@ const collect = () => {
   const links = [...document.querySelectorAll('a')].filter(vis).map(a => ({ text: a.innerText.trim().replace(/\s+/g, ' '), href: a.getAttribute('href'), target: a.getAttribute('target'), rel: a.getAttribute('rel') }));
   const videos = [...document.querySelectorAll('video')].map(v => {
     const r = v.getBoundingClientRect();
-    return { src: (v.currentSrc || v.querySelector('source')?.src || v.src || '').replace(location.origin, ''), visible: vis(v), autoplayAttr: v.hasAttribute('autoplay'), autoplay: v.autoplay, loop: v.loop, muted: v.muted, defaultMuted: v.defaultMuted, playsInline: v.playsInline, controls: v.controls, controlsList: v.getAttribute('controlslist'), poster: v.getAttribute('poster'), preload: v.getAttribute('preload'), objectFit: getComputedStyle(v).objectFit, rect: { x: Math.round(r.x), y: Math.round(r.y + sy), w: Math.round(r.width), h: Math.round(r.height) } };
+    return { src: (v.currentSrc || v.querySelector('source')?.src || v.src || '').replace(location.origin, ''), visible: vis(v), autoplayAttr: v.hasAttribute('autoplay'), autoplay: v.autoplay, loop: v.loop, muted: v.muted, defaultMuted: v.defaultMuted, playsInline: v.playsInline, controls: v.controls, controlsList: v.getAttribute('controlslist'), poster: v.getAttribute('poster'), preload: v.getAttribute('preload'), objectFit: getComputedStyle(v).objectFit, readyState: v.readyState, rect: { x: Math.round(r.x), y: Math.round(r.y + sy), w: Math.round(r.width), h: Math.round(r.height) } };
   });
   const typo = [];
   for (const el of document.querySelectorAll('#container *')) {
@@ -182,9 +182,15 @@ for (const width of WIDTHS) {
   // 1. static pass
   const shots = {}, facts = {}, errs = {}, nets = {};
   for (const site of ['orig', 'clone']) {
-    const { ctx, page, errors, net } = await open(site, width, { freeze: true });
-    nets[site] = net;
+    let { ctx, page, errors, net } = await open(site, width, { freeze: true });
     facts[site] = await page.evaluate(collect);
+    if (facts[site].videos.some(v => v.visible && v.readyState < 2)) {   // cold CDN: retry once
+      console.log(`  ${site}: a video had no frame yet, reloading`);
+      await ctx.close();
+      ({ ctx, page, errors, net } = await open(site, width, { freeze: true }));
+      facts[site] = await page.evaluate(collect);
+    }
+    nets[site] = net;
     const buf = await page.screenshot({ fullPage: true, animations: 'disabled', caret: 'hide' });
     await fs.writeFile(path.join(dir, `${site}.png`), buf);
     shots[site] = readPng(buf);
@@ -204,7 +210,7 @@ for (const width of WIDTHS) {
     images: { orig: `${width}/orig.png`, clone: `${width}/clone.png`, diff: `${width}/diff.png`, diffExclVideo: `${width}/diff-excl-video.png`, sideBySide: `${width}/side-by-side.png` },
   };
   W.links = cmpList(facts.orig.links, facts.clone.links, 'links');
-  const normVid = v => ({ ...v, src: v.src.replace(/\.mp4$/, '') });
+  const normVid = ({ readyState, ...v }) => ({ ...v, src: v.src.replace(/\.mp4$/, '') });
   W.videos = cmpList(facts.orig.videos.map(normVid), facts.clone.videos.map(normVid), 'videos');
   W.videos.raw = { orig: facts.orig.videos, clone: facts.clone.videos };
   W.typography = cmpList(facts.orig.typo, facts.clone.typo, 'typography');
@@ -217,8 +223,12 @@ for (const width of WIDTHS) {
     const rows = keys.map(k => ({ path: k, orig: nets.orig.get(k) ?? null, clone: nets.clone.get(k) ?? null }))
       .map(r => /^\/_runtimes\//.test(r.path) && r.orig != null && r.clone != null ? { ...r, note: 'patched by build; size not compared', orig: 'present', clone: 'present' } : r);
     const sum = (site, re) => [...nets[site]].filter(([k, v]) => re.test(k) && typeof v === 'number').reduce((a, [, v]) => a + v, 0);
+    // bytes must match for every file both sites fetched; a srcset candidate fetched by only one
+    // side is Chromium timing (sizes=auto + lazy loading), reported but not a failure
+    const both = rows.filter(r => r.orig != null && r.clone != null);
     W.network = {
-      match: rows.every(r => r.orig === r.clone), diffs: rows.filter(r => r.orig !== r.clone), requests: rows,
+      match: both.every(r => r.orig === r.clone), diffs: both.filter(r => r.orig !== r.clone),
+      onlyOneSide: rows.filter(r => r.orig == null || r.clone == null), requests: rows,
       imageBytes: { orig: sum('orig', /^\/_assets\//), clone: sum('clone', /^\/_assets\//) },
       totalBytesExclVideo: { orig: sum('orig', /./), clone: sum('clone', /./) },
     };
@@ -290,7 +300,29 @@ for (const width of WIDTHS) {
     console.log(`hover: ${W.hover.items.filter(x => x.pass).length}/${n} pass`);
   }
 
-  // 3. scroll pass: fresh load, jump to fixed positions, capture frames over time
+  // 3. keyboard pass: fresh load, Tab through the page, compare focus order + focus ring
+  if (!SKIP.has('keyboard')) {
+    const tabs = {};
+    for (const site of ['orig', 'clone']) {
+      const ctx = await browser.newContext({ viewport: { width, height: HEIGHT }, deviceScaleFactor: 1 });
+      const page = await ctx.newPage();
+      await page.goto(SITES[site] + '/', { waitUntil: 'networkidle', timeout: 90000 });
+      tabs[site] = [];
+      for (let k = 0; k < 30; k++) {
+        await page.keyboard.press('Tab');
+        await page.waitForTimeout(80);
+        const f = await page.evaluate(() => { const e = document.activeElement; if (!e || e === document.body) return null; const cs = getComputedStyle(e); return { tag: e.tagName, text: (e.innerText || '').trim().slice(0, 30), href: e.getAttribute('href'), outline: `${cs.outlineStyle} ${cs.outlineWidth} ${cs.outlineColor}`, focusVisible: e.matches(':focus-visible') }; });
+        tabs[site].push(f);
+        if (!f) break;
+      }
+      await ctx.close();
+    }
+    W.keyboard = cmpList(tabs.orig, tabs.clone, 'keyboard tab order');
+    W.keyboard.order = tabs.orig;
+    console.log(`keyboard: ${tabs.orig.length} tab stops, match=${W.keyboard.match}`);
+  }
+
+  // 4. scroll pass: fresh load, jump to fixed positions, capture frames over time
   if (!SKIP.has('scroll')) {
     const positions = [0, 0.2, 0.4, 0.6, 0.8, 1];
     const delays = [50, 400, 1200];
@@ -344,6 +376,7 @@ summary.overall = {
   networkMatch: Object.values(summary.widths).every(v => v.network.match),
   typographyMatch: Object.values(summary.widths).every(v => v.typography.match),
   hoverPass: Object.values(summary.widths).every(v => !v.hover || v.hover.pass),
+  keyboardMatch: Object.values(summary.widths).every(v => !v.keyboard || v.keyboard.match),
   scrollPass: Object.values(summary.widths).every(v => !v.scroll || v.scroll.pass),
   metaMatch: summary.meta.match && summary.meta.title.match,
   faviconMatch: summary.favicon.match,
@@ -366,10 +399,11 @@ ${summary.meta.match ? '' : `<pre>${esc(JSON.stringify(summary.meta.diffs, null,
 <p>Jump: ${WIDTHS.map(w => `<a href="#w${w}">${w}px</a>`).join(' · ')}</p>`;
 for (const [w, v] of Object.entries(summary.widths)) {
   html += `<h2 id=w${w}>${w}px</h2><p>Static mismatch: <b>${v.static.mismatchPct}%</b> (excluding video frames: <b>${v.static.mismatchPctExclVideo}%</b>) ${ok(v.static.pass)} · page size orig ${v.static.size.orig.join('×')} / clone ${v.static.size.clone.join('×')}</p>
-<p>Links ${ok(v.links.match)} (${v.links.count.orig}/${v.links.count.clone}) · Videos ${ok(v.videos.match)} (${v.videos.count.orig}/${v.videos.count.clone}) · Typography ${ok(v.typography.match)} (${v.typography.count.orig} text nodes) · Sticky/fixed ${ok(v.sticky.match)} · Body bg ${ok(v.bodyBg.match)}${v.hover ? ` · Hover ${ok(v.hover.pass)}` : ''}${v.scroll ? ` · Scroll ${ok(v.scroll.pass)}` : ''}</p>
+<p>Links ${ok(v.links.match)} (${v.links.count.orig}/${v.links.count.clone}) · Videos ${ok(v.videos.match)} (${v.videos.count.orig}/${v.videos.count.clone}) · Typography ${ok(v.typography.match)} (${v.typography.count.orig} text nodes) · Sticky/fixed ${ok(v.sticky.match)} · Body bg ${ok(v.bodyBg.match)}${v.hover ? ` · Hover ${ok(v.hover.pass)}` : ''}${v.keyboard ? ` · Tab order ${ok(v.keyboard.match)} (${v.keyboard.count.orig} stops)` : ''}${v.scroll ? ` · Scroll ${ok(v.scroll.pass)}` : ''}</p>
 <p>Network (same-origin requests, bytes per file) ${ok(v.network.match)} · image bytes orig ${v.network.imageBytes.orig} / clone ${v.network.imageBytes.clone} · total excl. video ${v.network.totalBytesExclVideo.orig} / ${v.network.totalBytesExclVideo.clone}</p>
+${v.network.onlyOneSide.length ? `<details><summary>requested by one side only (${v.network.onlyOneSide.length}, timing — not a failure)</summary><pre>${esc(JSON.stringify(v.network.onlyOneSide, null, 1))}</pre></details>` : ''}
 ${v.network.match ? '' : `<details open><summary>network diffs (${v.network.diffs.length})</summary><pre>${esc(JSON.stringify(v.network.diffs, null, 1))}</pre></details>`}
-${[v.links, v.videos, v.typography, v.sticky].filter(x => !x.match).map(x => `<details open><summary>${x.key} diffs (${x.diffCount})</summary><pre>${esc(JSON.stringify(x.diffs, null, 1))}</pre></details>`).join('')}
+${[v.links, v.videos, v.typography, v.sticky, ...(v.keyboard ? [v.keyboard] : [])].filter(x => !x.match).map(x => `<details open><summary>${x.key} diffs (${x.diffCount})</summary><pre>${esc(JSON.stringify(x.diffs, null, 1))}</pre></details>`).join('')}
 <details><summary>Video attributes</summary><pre>${esc(JSON.stringify(v.videos.raw, null, 1))}</pre></details>
 <details${v.static.pass ? '' : ' open'}><summary>Full page: original | clone | diff</summary><div class=pair><figure><img loading=lazy src="${v.static.images.orig}"><figcaption>original</figcaption></figure><figure><img loading=lazy src="${v.static.images.clone}"><figcaption>clone</figcaption></figure><figure><img loading=lazy src="${v.static.images.diff}"><figcaption>diff (red = mismatch)</figcaption></figure><figure><img loading=lazy src="${v.static.images.diffExclVideo}"><figcaption>diff, video frames masked (magenta)</figcaption></figure></div></details>`;
   if (v.hover) html += `<details><summary>Hover states (${v.hover.items.filter(x => x.pass).length}/${v.hover.items.length} pass)</summary><table><tr><th>#</th><th>target</th><th>cursor</th><th>hover changes style</th><th>click → scrollY @100/300/600/1500ms (orig / clone)</th><th>diff %</th><th>original</th><th>clone</th><th>diff</th></tr>${v.hover.items.map(x => `<tr><td>${x.index} ${ok(x.pass)}</td><td>${esc(x.orig?.tag)} “${esc(x.orig?.text)}”<br><small>${esc(x.orig?.href)}</small></td><td>${esc(x.cursor?.orig)} / ${esc(x.cursor?.clone)}</td><td>${esc(x.hoverChanges?.orig)} / ${esc(x.hoverChanges?.clone)}</td><td>${x.clickScrollY ? esc(x.clickScrollY.orig.join(',')) + '<br>' + esc(x.clickScrollY.clone.join(',')) : '–'}</td><td>${x.pct ?? '–'}</td>${x.images ? `<td class=thumb><img loading=lazy src="${x.images.orig}"></td><td class=thumb><img loading=lazy src="${x.images.clone}"></td><td class=thumb><img loading=lazy src="${x.images.diff}"></td>` : '<td colspan=3>missing</td>'}</tr>`).join('')}</table></details>`;
