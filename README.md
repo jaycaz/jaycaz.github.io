@@ -1,73 +1,96 @@
-# jaycaz.com — portfolio
+# jaycaz.github.io
 
-Rebuild of [jaycaz.com](https://jaycaz.com) (currently on Framer) as a static [Astro](https://astro.build) site,
-with password-protected case-study pages for each project.
+A static copy of [jaycaz.com](https://jaycaz.com) (built with Figma Sites), hosted on
+GitHub Pages at **https://jaycaz.github.io/**.
 
-## Quick start
+It is not a re-implementation: `site/` holds the live site's own published files
+(HTML, Figma Sites runtime, page bundle JSON, fonts, images, videos, favicon), so
+layout, typography, breakpoints, hover/click behaviour and video settings come from
+the same code that renders jaycaz.com. `scripts/build.mjs` copies it to `dist/` with
+three small patches that static hosting needs (below).
+
+The old Astro rebuild with StatiCrypt case-study pages lives on branch
+`astro-casestudies`.
+
+## Commands
 
 ```sh
-npm install
-npm run dev        # http://localhost:4321  — dev server, pages are NOT encrypted
-npm run build      # astro build + encrypt dist/projects/** with StatiCrypt
-npm run preview    # serve dist/ (encrypted) at http://localhost:4321
+npm install                 # Playwright 1.65.1 (Chromium build 1255), pixelmatch, pngjs
+npm run build               # site/ -> dist/ (Node built-ins only)
+npm run serve               # dist/ at http://127.0.0.1:4321 (Pages-like: ignores ?query, supports Range)
+npm run compare             # build, then compare local dist/ with https://jaycaz.com
+npm run compare:deployed    # compare https://jaycaz.github.io with https://jaycaz.com
+npm run mirror              # re-download site/ from the live site (after Jordan republishes in Figma)
 ```
 
-Dummy password: **`spatial-preview`** (used whenever `PORTFOLIO_PASSWORD` is unset).
-To change it, copy `.env.example` to `.env` and set `PORTFOLIO_PASSWORD`, or set it as a secret in your host's build settings.
+`compare` options: `--clone=URL --orig=URL --out=DIR --widths=1440,1024 --skip=hover,scroll`.
 
-## Structure
+## Updating after a Figma republish
 
-```
-src/
-  content/projects/*.md      one file per project — card copy, media, metadata + case-study body
-  content.config.ts          schema for the projects collection
-  pages/index.astro          home page (hero, project grid, patents, about)
-  pages/projects/[slug].astro  case-study template (one page per markdown file)
-  components/                Header, Footer, ProjectCard, Media
-  styles/global.css          tokens lifted from the live site (Barlow, #f3f3f3, 8px radius, soft shadow)
-public/media/                project videos/images pulled from jaycaz.com
-public/fonts/                Barlow (SIL OFL) — self-hosted
-scripts/encrypt.mjs          post-build: encrypts every page under dist/projects/
-scripts/password-template.html  branded password screen used by StatiCrypt
-.staticrypt.json             shared salt (not secret) — keeps "remember me" valid across rebuilds
-```
+1. `npm run mirror` (rewrites `site/`; old hashed files can be deleted first with `rm -rf site`).
+2. `npm run compare` and open `compare/out/index.html`.
+3. Commit and push `main`; the Pages workflow deploys it.
 
-**Add/edit a project:** edit or add a markdown file in `src/content/projects/`. `order` controls the grid position;
-`protected: false` hides the lock badge (the page is still encrypted while it lives under `/projects/` — move it out
-of that path, or change the target in `scripts/encrypt.mjs`, if you want a public case study).
+If Figma ships a new runtime and a build patch no longer matches, `npm run build`
+fails with `patch "<name>": expected 1 match` instead of deploying something broken.
 
-## How the password protection works
+## What the build patches (scripts/build.mjs)
 
-[StatiCrypt](https://github.com/robinmoisson/staticrypt) encrypts each built HTML page with AES-256 (WebCrypto, PBKDF2-hashed password).
-The deployed file contains only a password form + ciphertext, so the case-study text is unreadable without the password —
-even when viewing source. Decryption happens in the browser; no server is required, so it works on any static host.
+| Patch | Why |
+|---|---|
+| Image URLs `x.png?w=1024` → `x.w1024.png` | Figma's CDN resizes images per `?w=`; Pages ignores query strings. `mirror` saves every srcset variant under its own name and the runtime's URL builder asks for it. Same bytes as live. |
+| Videos get a `.mp4` extension | Figma serves extensionless `/_videos/v1/<hash>` as `video/mp4`; Pages would send `application/octet-stream`, which Safari may refuse. |
+| `og:url` / `twitter:url` host pinned to `jaycaz.com` | The runtime rewrites these from `window.location.host` after load; pinning keeps meta tags identical to the live site. |
 
-- One password unlocks all case studies (shared salt). "Remember me" keeps them unlocked for 30 days on that device.
-- Share link that auto-unlocks: `npx staticrypt --share https://jaycaz.com/projects/siri-ai/ -p <password>` (prints a URL with a hashed password fragment).
+`.nojekyll` is also written (harmless; the Actions deploy does not run Jekyll).
 
-**Limits to know about**
-- Media files in `public/media/` are *not* encrypted — anyone with the direct URL can fetch them. The cover media
-  shown on the home page is public anyway; put confidential images/videos on a host with real access control, or
-  inline them as base64 inside the case study so they get encrypted with the page.
-- Strength depends on the password. A short shared password can be brute-forced offline; use a long passphrase for real use.
-- There's no per-viewer access or analytics. If you need that, see the alternatives below.
+## Deploy
 
-## Research notes — approaches considered
+`.github/workflows/pages.yml`: on push to `main` → `npm run build` → `upload-pages-artifact`
+(`dist/`) → `deploy-pages`. Pages is set to `build_type=workflow`; the `github-pages`
+environment allows deployments from `main` only. No `CNAME` file: jaycaz.com DNS is
+unchanged and still points at Figma.
 
-| Approach | How it works | Trade-off |
-|---|---|---|
-| **StatiCrypt + any static host** *(chosen)* | Client-side AES encryption of built pages | Free, host-agnostic, truly hides text. Shared password only; media needs separate handling |
-| Host-level basic auth (Netlify / Vercel password protection, Cloudflare Access) | Server/edge blocks the request | Protects media too, but Netlify/Vercel password features are paid tiers; Cloudflare Access is free for ≤50 users but asks visitors for an email code — heavier for recruiters |
-| Cloudflare Pages Function / Netlify Edge middleware with a cookie | Small server function checks a password cookie for `/projects/*` | Protects everything incl. media, still cheap. Ties you to that host. Good upgrade path from this repo |
-| Astro SSR with cookie check (`Astro.cookies`) | Server-rendered pages redirect to `/login` | Needs a Node/edge adapter and a server runtime |
-| JS-only "password" overlay | Hides content with CSS/JS | Not real protection — content is in page source. Avoid |
-| Framer / Webflow / Squarespace built-in page passwords | Platform feature | Easy, but locks you into the platform and plan |
+Pushing workflow files needs either SSH (the remote is `git@github.com:…`) or a token
+with the `workflow` scope; the gh token on Jordan's Mac lacks that scope.
 
-Open-source portfolio starters worth borrowing from: Astro themes like RyanFitzgerald/devportfolio, astro-theme-cactus,
-erlandv/case (case-study focused), and Astro Sphere. This repo is built from scratch instead so it matches the existing
-jaycaz.com design exactly and stays small.
+## Compare harness (compare/)
 
-## Deploying
+`compare/run.mjs` loads both sites in Chromium at 1440, 1024, 768 and 390 px wide
+(900 px tall, DPR 1) and writes to `compare/out/` (`compare/out-deployed/` for the
+deployed run):
 
-Any static host works (Cloudflare Pages, Netlify, Vercel, GitHub Pages). Build command `npm run build`, output `dist/`,
-and set `PORTFOLIO_PASSWORD` as an environment variable.
+- Static pass: animations and transitions frozen, videos paused on frame t=0, every
+  image decoded. Full-page screenshots, pixelmatch diff (threshold 0.1), mismatch %
+  with and without video regions, side-by-side PNG (original left, clone right).
+- Hover pass: every link and every `cursor: pointer` element is hovered on both sites;
+  clipped screenshot, cursor, and computed-style changes are compared. Non-link click
+  targets (the Figma "scroll to" nav buttons) are clicked and `scrollY` is sampled at
+  100/300/600/1500 ms.
+- Scroll pass: fresh load, jump to 0/20/40/60/80/100 % of the page, viewport frames at
+  50/400/1200 ms after each jump.
+- DOM checks: every visible link (text, href, target, rel), video attributes
+  (src, autoplay, loop, muted, playsinline, controls, controlslist, poster, preload),
+  typography of every text node (family, weight, size, line-height, letter-spacing,
+  colour, position), fixed/sticky elements, body background, `<title>`, all meta tags,
+  favicon bytes.
+- `summary.json` holds every number; `index.html` is the gallery.
+
+Pass bar: static mismatch < 1 % excluding video frames, hover/scroll frames < 1 %,
+everything else exact.
+
+## Known differences
+
+- Hosting headers differ (Cloudflare vs GitHub's CDN): cache lifetimes, the
+  `set-cookie` Figma's edge adds, and fonts served as `application/octet-stream`
+  instead of `font/woff` (browsers accept fonts with any type).
+- `window.__cf_country` is frozen at `"US"` (Cloudflare injects the visitor's country
+  on the live site). The runtime only uses it to pick a cookie-consent mode for
+  analytics tags, and this site has none, so no visitor sees a difference.
+- `/_json/<bundle>/_cms/_index.json` returns 404 on both sites; the runtime expects that.
+- The runtime still sends error reports to figma.com if it crashes, as on the live site.
+- Residual pixel mismatch (0–0.003 % at the four widths) is anti-aliasing noise in a
+  few dozen pixels on image edges.
+- On a cold GitHub CDN cache the first deployed run can screenshot before images
+  arrive; the harness waits up to 45 s per page for images, so re-run if
+  `compare:deployed` shows blank cards.

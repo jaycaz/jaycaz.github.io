@@ -53,7 +53,12 @@ async function open(site, width, { freeze }) {
   for (let y = 0; y <= h; y += HEIGHT / 2) { await page.evaluate(y => window.scrollTo(0, y), y); await page.waitForTimeout(80); }
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.waitForLoadState('networkidle').catch(() => {});
-  await page.evaluate(() => Promise.all([...document.images].map(i => i.complete ? (i.decode?.().catch(() => {})) : new Promise(r => { i.onload = i.onerror = r; }))));
+  // every image must be decoded (cold CDN caches can be slow): poll up to 45 s
+  await page.evaluate(async () => {
+    const pending = () => [...document.images].filter(i => i.getBoundingClientRect().width > 0 && !(i.complete && i.naturalWidth > 0));
+    for (let t = 0; t < 450 && pending().length; t++) await new Promise(r => setTimeout(r, 100));
+    await Promise.all([...document.images].map(i => i.decode?.().catch(() => {})));
+  });
   await freezeVideos(page);
   await page.waitForTimeout(freeze ? 800 : 300);
   return { ctx, page, errors };
@@ -175,12 +180,13 @@ for (const width of WIDTHS) {
   const full = diffPngs(shots.orig, shots.clone);
   const exVideo = diffPngs(shots.orig, shots.clone, vidRects);
   await write(path.join(dir, 'diff.png'), full.diff);
+  await write(path.join(dir, 'diff-excl-video.png'), exVideo.diff);
   await write(path.join(dir, 'side-by-side.png'), sideBySide(shots.orig, shots.clone));
   W.static = {
     mismatchPct: full.pct, mismatchPctExclVideo: exVideo.pct, pixels: full.pixels, pixelsExclVideo: exVideo.pixels,
     size: { orig: [shots.orig.width, shots.orig.height], clone: [shots.clone.width, shots.clone.height] },
     pass: exVideo.pct < STATIC_TARGET,
-    images: { orig: `${width}/orig.png`, clone: `${width}/clone.png`, diff: `${width}/diff.png`, sideBySide: `${width}/side-by-side.png` },
+    images: { orig: `${width}/orig.png`, clone: `${width}/clone.png`, diff: `${width}/diff.png`, diffExclVideo: `${width}/diff-excl-video.png`, sideBySide: `${width}/side-by-side.png` },
   };
   W.links = cmpList(facts.orig.links, facts.clone.links, 'links');
   const normVid = v => ({ ...v, src: v.src.replace(/\.mp4$/, '') });
@@ -335,7 +341,7 @@ for (const [w, v] of Object.entries(summary.widths)) {
 <p>Links ${ok(v.links.match)} (${v.links.count.orig}/${v.links.count.clone}) · Videos ${ok(v.videos.match)} (${v.videos.count.orig}/${v.videos.count.clone}) · Typography ${ok(v.typography.match)} (${v.typography.count.orig} text nodes) · Sticky/fixed ${ok(v.sticky.match)} · Body bg ${ok(v.bodyBg.match)}${v.hover ? ` · Hover ${ok(v.hover.pass)}` : ''}${v.scroll ? ` · Scroll ${ok(v.scroll.pass)}` : ''}</p>
 ${[v.links, v.videos, v.typography, v.sticky].filter(x => !x.match).map(x => `<details open><summary>${x.key} diffs (${x.diffCount})</summary><pre>${esc(JSON.stringify(x.diffs, null, 1))}</pre></details>`).join('')}
 <details><summary>Video attributes</summary><pre>${esc(JSON.stringify(v.videos.raw, null, 1))}</pre></details>
-<details${v.static.pass ? '' : ' open'}><summary>Full page: original | clone | diff</summary><div class=pair><figure><img loading=lazy src="${v.static.images.orig}"><figcaption>original</figcaption></figure><figure><img loading=lazy src="${v.static.images.clone}"><figcaption>clone</figcaption></figure><figure><img loading=lazy src="${v.static.images.diff}"><figcaption>diff (red = mismatch)</figcaption></figure></div></details>`;
+<details${v.static.pass ? '' : ' open'}><summary>Full page: original | clone | diff</summary><div class=pair><figure><img loading=lazy src="${v.static.images.orig}"><figcaption>original</figcaption></figure><figure><img loading=lazy src="${v.static.images.clone}"><figcaption>clone</figcaption></figure><figure><img loading=lazy src="${v.static.images.diff}"><figcaption>diff (red = mismatch)</figcaption></figure><figure><img loading=lazy src="${v.static.images.diffExclVideo}"><figcaption>diff, video frames masked (magenta)</figcaption></figure></div></details>`;
   if (v.hover) html += `<details><summary>Hover states (${v.hover.items.filter(x => x.pass).length}/${v.hover.items.length} pass)</summary><table><tr><th>#</th><th>target</th><th>cursor</th><th>hover changes style</th><th>click → scrollY @100/300/600/1500ms (orig / clone)</th><th>diff %</th><th>original</th><th>clone</th><th>diff</th></tr>${v.hover.items.map(x => `<tr><td>${x.index} ${ok(x.pass)}</td><td>${esc(x.orig?.tag)} “${esc(x.orig?.text)}”<br><small>${esc(x.orig?.href)}</small></td><td>${esc(x.cursor?.orig)} / ${esc(x.cursor?.clone)}</td><td>${esc(x.hoverChanges?.orig)} / ${esc(x.hoverChanges?.clone)}</td><td>${x.clickScrollY ? esc(x.clickScrollY.orig.join(',')) + '<br>' + esc(x.clickScrollY.clone.join(',')) : '–'}</td><td>${x.pct ?? '–'}</td>${x.images ? `<td class=thumb><img loading=lazy src="${x.images.orig}"></td><td class=thumb><img loading=lazy src="${x.images.clone}"></td><td class=thumb><img loading=lazy src="${x.images.diff}"></td>` : '<td colspan=3>missing</td>'}</tr>`).join('')}</table></details>`;
   if (v.scroll) html += `<details><summary>Scroll frames (${v.scroll.frames.filter(x => x.pass).length}/${v.scroll.frames.length} pass)</summary><table><tr><th>scroll</th><th>t after scroll</th><th>diff % (excl video)</th><th>original</th><th>clone</th><th>diff</th></tr>${v.scroll.frames.map(f => `<tr><td>${f.position * 100}% ${ok(f.pass)}</td><td>${f.delayMs} ms</td><td>${f.pctExclVideo}</td><td class=thumb><img loading=lazy src="${f.images.orig}"></td><td class=thumb><img loading=lazy src="${f.images.clone}"></td><td class=thumb><img loading=lazy src="${f.images.diff}"></td></tr>`).join('')}</table></details>`;
   if (Object.values(v.pageErrors).some(e => e.length)) html += `<details><summary>Page errors</summary><pre>${esc(JSON.stringify(v.pageErrors, null, 1))}</pre></details>`;
