@@ -45,6 +45,19 @@ async function open(site, width, { freeze }) {
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
   page.on('requestfailed', r => { if (!/_cms\//.test(r.url())) errors.push(`requestfailed ${r.url()} ${r.failure()?.errorText}`); });
+  // network weight: same-origin GETs keyed so both URL schemes line up
+  // (`x.png?w=512` on Figma == `x.w512.avif` on the clone; `v` == `v.mp4`)
+  const net = new Map(), bodies = [];
+  const origin = new URL(SITES[site]).origin;
+  page.on('response', r => {
+    const u = new URL(r.url());
+    if (u.origin !== origin || r.request().method() !== 'GET') return;
+    const q = [...u.searchParams].map(([k, v]) => k + v).join('');
+    const media = /^\/_(assets|videos)\//.test(u.pathname);
+    const key = (media ? u.pathname.replace(/\.[^./]*$/, '') : u.pathname) + (q ? '.' + q : '');
+    if (r.status() === 206 || /^\/_videos\//.test(u.pathname)) { if (!net.has(key)) net.set(key, 'video'); return; }
+    bodies.push(r.body().then(b => net.set(key, net.has(key) && net.get(key) !== b.length ? `${net.get(key)}|${b.length}` : b.length), () => {}));
+  });
   await page.goto(SITES[site] + '/', { waitUntil: 'networkidle', timeout: 90000 });
   await page.evaluate(() => document.fonts.ready);
   if (freeze) await page.addStyleTag({ content: FREEZE_CSS });
@@ -61,7 +74,8 @@ async function open(site, width, { freeze }) {
   });
   await freezeVideos(page);
   await page.waitForTimeout(freeze ? 800 : 300);
-  return { ctx, page, errors };
+  await Promise.all(bodies);
+  return { ctx, page, errors, net };
 }
 
 // Pause every video on its t=0 frame and wait until that frame is decoded and painted.
@@ -166,9 +180,10 @@ for (const width of WIDTHS) {
   console.log(`\n== ${width}px`);
 
   // 1. static pass
-  const shots = {}, facts = {}, errs = {};
+  const shots = {}, facts = {}, errs = {}, nets = {};
   for (const site of ['orig', 'clone']) {
-    const { ctx, page, errors } = await open(site, width, { freeze: true });
+    const { ctx, page, errors, net } = await open(site, width, { freeze: true });
+    nets[site] = net;
     facts[site] = await page.evaluate(collect);
     const buf = await page.screenshot({ fullPage: true, animations: 'disabled', caret: 'hide' });
     await fs.writeFile(path.join(dir, `${site}.png`), buf);
@@ -196,8 +211,20 @@ for (const width of WIDTHS) {
   W.sticky = cmpList(facts.orig.sticky, facts.clone.sticky, 'sticky');
   W.bodyBg = { orig: facts.orig.bodyBg, clone: facts.clone.bodyBg, match: facts.orig.bodyBg === facts.clone.bodyBg };
   W.pageErrors = errs;
+  {
+    const keys = [...new Set([...nets.orig.keys(), ...nets.clone.keys()])].filter(k => k !== '/').sort();
+    // the runtime JS is patched by scripts/build.mjs, so only its presence must match
+    const rows = keys.map(k => ({ path: k, orig: nets.orig.get(k) ?? null, clone: nets.clone.get(k) ?? null }))
+      .map(r => /^\/_runtimes\//.test(r.path) && r.orig != null && r.clone != null ? { ...r, note: 'patched by build; size not compared', orig: 'present', clone: 'present' } : r);
+    const sum = (site, re) => [...nets[site]].filter(([k, v]) => re.test(k) && typeof v === 'number').reduce((a, [, v]) => a + v, 0);
+    W.network = {
+      match: rows.every(r => r.orig === r.clone), diffs: rows.filter(r => r.orig !== r.clone), requests: rows,
+      imageBytes: { orig: sum('orig', /^\/_assets\//), clone: sum('clone', /^\/_assets\//) },
+      totalBytesExclVideo: { orig: sum('orig', /./), clone: sum('clone', /./) },
+    };
+  }
   if (!summary.meta) summary.meta = cmpList(facts.orig.meta.metas, facts.clone.meta.metas, 'meta'), summary.meta.title = { orig: facts.orig.meta.title, clone: facts.clone.meta.title, match: facts.orig.meta.title === facts.clone.meta.title }, summary.meta.icons = { orig: facts.orig.meta.icons, clone: facts.clone.meta.icons }, summary.meta.lang = { orig: facts.orig.meta.lang, clone: facts.clone.meta.lang };
-  console.log(`static: ${full.pct}% (excl video ${exVideo.pct}%) links=${W.links.match} videos=${W.videos.match} typo=${W.typography.match}`);
+  console.log(`static: ${full.pct}% (excl video ${exVideo.pct}%) links=${W.links.match} videos=${W.videos.match} network=${W.network.match} (img bytes ${W.network.imageBytes.orig}/${W.network.imageBytes.clone}) typo=${W.typography.match}`);
 
   // 2. hover pass (animations live, videos frozen)
   if (!SKIP.has('hover')) {
@@ -314,6 +341,7 @@ summary.overall = {
   staticPass: Object.values(summary.widths).every(v => v.static.pass),
   linksMatch: Object.values(summary.widths).every(v => v.links.match),
   videosMatch: Object.values(summary.widths).every(v => v.videos.match),
+  networkMatch: Object.values(summary.widths).every(v => v.network.match),
   typographyMatch: Object.values(summary.widths).every(v => v.typography.match),
   hoverPass: Object.values(summary.widths).every(v => !v.hover || v.hover.pass),
   scrollPass: Object.values(summary.widths).every(v => !v.scroll || v.scroll.pass),
@@ -339,6 +367,8 @@ ${summary.meta.match ? '' : `<pre>${esc(JSON.stringify(summary.meta.diffs, null,
 for (const [w, v] of Object.entries(summary.widths)) {
   html += `<h2 id=w${w}>${w}px</h2><p>Static mismatch: <b>${v.static.mismatchPct}%</b> (excluding video frames: <b>${v.static.mismatchPctExclVideo}%</b>) ${ok(v.static.pass)} · page size orig ${v.static.size.orig.join('×')} / clone ${v.static.size.clone.join('×')}</p>
 <p>Links ${ok(v.links.match)} (${v.links.count.orig}/${v.links.count.clone}) · Videos ${ok(v.videos.match)} (${v.videos.count.orig}/${v.videos.count.clone}) · Typography ${ok(v.typography.match)} (${v.typography.count.orig} text nodes) · Sticky/fixed ${ok(v.sticky.match)} · Body bg ${ok(v.bodyBg.match)}${v.hover ? ` · Hover ${ok(v.hover.pass)}` : ''}${v.scroll ? ` · Scroll ${ok(v.scroll.pass)}` : ''}</p>
+<p>Network (same-origin requests, bytes per file) ${ok(v.network.match)} · image bytes orig ${v.network.imageBytes.orig} / clone ${v.network.imageBytes.clone} · total excl. video ${v.network.totalBytesExclVideo.orig} / ${v.network.totalBytesExclVideo.clone}</p>
+${v.network.match ? '' : `<details open><summary>network diffs (${v.network.diffs.length})</summary><pre>${esc(JSON.stringify(v.network.diffs, null, 1))}</pre></details>`}
 ${[v.links, v.videos, v.typography, v.sticky].filter(x => !x.match).map(x => `<details open><summary>${x.key} diffs (${x.diffCount})</summary><pre>${esc(JSON.stringify(x.diffs, null, 1))}</pre></details>`).join('')}
 <details><summary>Video attributes</summary><pre>${esc(JSON.stringify(v.videos.raw, null, 1))}</pre></details>
 <details${v.static.pass ? '' : ' open'}><summary>Full page: original | clone | diff</summary><div class=pair><figure><img loading=lazy src="${v.static.images.orig}"><figcaption>original</figcaption></figure><figure><img loading=lazy src="${v.static.images.clone}"><figcaption>clone</figcaption></figure><figure><img loading=lazy src="${v.static.images.diff}"><figcaption>diff (red = mismatch)</figcaption></figure><figure><img loading=lazy src="${v.static.images.diffExclVideo}"><figcaption>diff, video frames masked (magenta)</figcaption></figure></div></details>`;

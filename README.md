@@ -38,7 +38,7 @@ fails with `patch "<name>": expected 1 match` instead of deploying something bro
 
 | Patch | Why |
 |---|---|
-| Image URLs `x.png?w=1024` → `x.w1024.png` | Figma's CDN resizes images per `?w=`; Pages ignores query strings. `mirror` saves every srcset variant under its own name and the runtime's URL builder asks for it. Same bytes as live. |
+| Image URLs `x.png?w=1024` → `x.w1024.avif`, `x.png` → `x.webp` | Figma's CDN resizes per `?w=` and picks the format from the `Accept` header (Chromium gets AVIF for resized variants, WebP for originals and very large variants). Pages ignores query strings and can't negotiate, so `mirror` saves each variant as the file a browser receives and records the mapping in `site/_mirror.json`. The server-rendered `src`/`srcSet` in `index.html` and the runtime's asset URL builder both use it, so a visitor downloads the same bytes as on jaycaz.com. |
 | Videos get a `.mp4` extension | Figma serves extensionless `/_videos/v1/<hash>` as `video/mp4`; Pages would send `application/octet-stream`, which Safari may refuse. |
 | `og:url` / `twitter:url` host pinned to `jaycaz.com` | The runtime rewrites these from `window.location.host` after load; pinning keeps meta tags identical to the live site. |
 
@@ -74,13 +74,19 @@ deployed run):
   typography of every text node (family, weight, size, line-height, letter-spacing,
   colour, position), fixed/sticky elements, body background, `<title>`, all meta tags,
   favicon bytes.
+- Network check: every same-origin request and its byte size on both sites
+  (`x.png?w=512` on jaycaz.com is matched to `x.w512.avif` on the clone), so an
+  invisible regression like downloading full-size images is caught.
 - `summary.json` holds every number; `index.html` is the gallery.
 
 Pass bar: static mismatch < 1 % excluding video frames, hover/scroll frames < 1 %,
-everything else exact.
+everything else exact (the patched runtime JS is compared by presence only).
 
 ## Known differences
 
+- Image format is fixed, not negotiated: browsers without AVIF/WebP support
+  (roughly pre-2020 Safari) get broken images here, where jaycaz.com would send
+  them PNG. The original PNGs are still deployed at their original URLs.
 - Hosting headers differ (Cloudflare vs GitHub's CDN): cache lifetimes, the
   `set-cookie` Figma's edge adds, and fonts served as `application/octet-stream`
   instead of `font/woff` (browsers accept fonts with any type).

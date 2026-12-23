@@ -3,9 +3,12 @@
 // server-side are reproduced here. Every patch is an exact string swap that
 // fails the build if the runtime changes shape (re-run `npm run mirror`).
 //
-//  1. Responsive images: Figma resizes `/_assets/v11/<h>.png?w=1024` on the fly.
-//     Pages ignores query strings, so the mirror stores each variant as
-//     `<h>.w1024.png` and the runtime's URL builder is patched to request that.
+//  1. Images: Figma's CDN resizes `/_assets/v11/<h>.png?w=1024` on the fly and
+//     negotiates the format (AVIF/WebP for browsers). Pages ignores query
+//     strings and can't negotiate, so the mirror saves each variant as the file
+//     a browser receives (`<h>.w1024.avif`, `<h>.webp`) and records the mapping
+//     in site/_mirror.json. The server-rendered srcSet/src in index.html and the
+//     runtime's asset URL builder are both pointed at those files.
 //  2. Videos: Figma serves extensionless `/_videos/v1/<h>` as video/mp4. Pages
 //     would send application/octet-stream (Safari may refuse it), so files get
 //     a `.mp4` extension and the runtime's video URL builder appends it.
@@ -21,6 +24,10 @@ const CANONICAL_HOST = 'jaycaz.com';
 
 await fs.rm(OUT, { recursive: true, force: true });
 await fs.cp(SRC, OUT, { recursive: true });
+const mirror = JSON.parse(await fs.readFile(path.join(OUT, '_mirror.json'), 'utf8'));
+await fs.rm(path.join(OUT, '_mirror.json'));
+const assetMap = Object.fromEntries(Object.entries(mirror.assets).map(([url, a]) => [url, a.file]));
+for (const f of Object.values(assetMap)) await fs.access(path.join(OUT, f));
 
 function swap(text, from, to, label) {
   const n = text.split(from).length - 1;
@@ -36,8 +43,9 @@ for (const f of await fs.readdir(rtDir)) {
   let js = await fs.readFile(p, 'utf8');
   js = swap(js,
     'let i=o.size>0?`?${o.toString()}`:"";return`/_assets/${e}/${t}${i}`',
-    'let i=o.size>0?"."+[...o].map(([k,v])=>k+v).join(""):"";return`/_assets/${e}/${i?t.replace(/(\\.[^./]*)?$/,i+"$1"):t}`',
+    'let i=o.size>0?`?${o.toString()}`:"",u=`/_assets/${e}/${t}${i}`;return __jcAssets[u]||u',
     'asset variants');
+  js = `var __jcAssets=${JSON.stringify(assetMap)};\n` + js;
   js = swap(js,
     'e==="preview"?n:`/_videos/${t||"v1"}/${r}`',
     'e==="preview"?n:`/_videos/${t||"v1"}/${r}.mp4`',
@@ -47,6 +55,22 @@ for (const f of await fs.readdir(rtDir)) {
     `let o=${JSON.stringify(CANONICAL_HOST)}`,
     'canonical host');
   await fs.writeFile(p, js);
+}
+
+// --- static HTML: the server-rendered <img src/srcSet> is used by the browser
+// before the runtime hydrates (React keeps server attributes), so map it too.
+for (const f of ['index.html']) {
+  const p = path.join(OUT, f);
+  let html = await fs.readFile(p, 'utf8');
+  let n = 0;
+  html = html.replace(/\/_assets\/[^"'\s,]+/g, m => {
+    const url = m.replace(/&amp;/g, '&');
+    if (!assetMap[url]) throw new Error(`static assets: ${f} references ${url}, not in site/_mirror.json (re-run npm run mirror)`);
+    n++;
+    return assetMap[url];
+  });
+  if (!n) throw new Error(`patch "static assets": no /_assets/ URLs found in ${f}`);
+  await fs.writeFile(p, html);
 }
 
 // --- videos: add .mp4 extension
