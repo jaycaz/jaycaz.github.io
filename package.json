@@ -2,17 +2,17 @@
   "name": "jaycaz-portfolio",
   "private": true,
   "type": "module",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "scripts": {
-    "dev": "astro dev",
-    "build": "astro build && node --env-file-if-exists=.env scripts/encrypt.mjs",
-    "build:public": "astro build",
-    "preview": "astro preview"
-  },
-  "dependencies": {
-    "astro": "^7.3.8"
+    "build": "node scripts/build.mjs",
+    "serve": "node compare/serve.mjs --root=dist --port=4321",
+    "mirror": "node scripts/mirror.mjs",
+    "compare": "npm run build && node compare/run.mjs",
+    "compare:deployed": "node compare/run.mjs --clone=https://jaycaz.github.io --out=compare/out-deployed"
   },
   "devDependencies": {
-    "staticrypt": "^3.5.4"
+    "pixelmatch": "7.2.0",
+    "playwright": "1.65.1",
+    "pngjs": "7.0.0"
   }
 }
