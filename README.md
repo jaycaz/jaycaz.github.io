@@ -67,6 +67,8 @@ deployed run):
   clipped screenshot, cursor, and computed-style changes are compared. Non-link click
   targets (the Figma "scroll to" nav buttons) are clicked and `scrollY` is sampled at
   100/300/600/1500 ms.
+- Keyboard pass: fresh load, Tab up to 30 times; focus order, `:focus-visible` and
+  outline style per stop must match.
 - Scroll pass: fresh load, jump to 0/20/40/60/80/100 % of the page, viewport frames at
   50/400/1200 ms after each jump.
 - DOM checks: every visible link (text, href, target, rel), video attributes
@@ -95,8 +97,10 @@ everything else exact (the patched runtime JS is compared by presence only).
   analytics tags, and this site has none, so no visitor sees a difference.
 - `/_json/<bundle>/_cms/_index.json` returns 404 on both sites; the runtime expects that.
 - The runtime still sends error reports to figma.com if it crashes, as on the live site.
-- Residual pixel mismatch (0–0.003 % at the four widths) is anti-aliasing noise in a
-  few dozen pixels on image edges.
-- On a cold GitHub CDN cache the first deployed run can screenshot before images
-  arrive; the harness waits up to 45 s per page for images, so re-run if
-  `compare:deployed` shows blank cards.
+- Pixel mismatch excluding video frames is 0 % at all four widths; including video
+  frames it is a few hundredths of a percent (video t=0 frame decode noise).
+- Harness noise, not site differences: on a cold CDN cache a video can lack its
+  first frame at capture time (the harness reloads once when `readyState < 2`), and
+  Chromium sometimes fetches one extra srcset candidate on one side
+  (`sizes="auto"` + lazy loading); those show under "requested by one side only"
+  and don't fail the network check. Re-run if a single width looks off.
